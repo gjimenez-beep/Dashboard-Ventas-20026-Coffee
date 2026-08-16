@@ -1,0 +1,1087 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  LineChart, Line, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, 
+  CartesianGrid, Tooltip, Legend, ResponsiveContainer 
+} from 'recharts';
+import { 
+  TrendingUp, TrendingDown, DollarSign, ShoppingBag, PieChart as PieIcon, 
+  Award, Store, Calendar, Filter, Moon, Sun, Table, BarChart2, RefreshCw,
+  Search, X
+} from 'lucide-react';
+
+const DATA_URLS = {
+  2024: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSZFh_yY8WrgN-DEVN5WDthYQAd9mMrrG_I6_mnvPNAaqUGe5RGM9WzqqsVxyPXk1-pbwGwJ74YsaAt/pub?gid=1542474699&single=true&output=csv',
+  2025: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSZFh_yY8WrgN-DEVN5WDthYQAd9mMrrG_I6_mnvPNAaqUGe5RGM9WzqqsVxyPXk1-pbwGwJ74YsaAt/pub?gid=1905090306&single=true&output=csv',
+  2026: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSZFh_yY8WrgN-DEVN5WDthYQAd9mMrrG_I6_mnvPNAaqUGe5RGM9WzqqsVxyPXk1-pbwGwJ74YsaAt/pub?gid=0&single=true&output=csv'
+};
+
+const MONTH_NAMES = [
+  'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+];
+
+const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316', '#64748B'];
+
+// Utility to format currency with '.' for thousands, no decimals
+const formatCurrency = (val) => {
+  if (val === null || val === undefined || isNaN(val)) return '$0';
+  const rounded = Math.round(val);
+  const formatted = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `$${formatted}`;
+};
+
+// Utility to format integers with '.' for thousands
+const formatNumber = (val) => {
+  if (val === null || val === undefined || isNaN(val)) return '0';
+  const rounded = Math.round(val);
+  return rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+};
+
+// Utility to format percentages with 1 decimal place using ',' and optional sign
+const formatPercent = (val, showPlus = true) => {
+  if (val === null || val === undefined || isNaN(val) || !isFinite(val)) return '0,0%';
+  const roundedStr = Math.abs(val).toFixed(1).replace('.', ',');
+  const integerAndDecimal = roundedStr.split(',');
+  const withDots = integerAndDecimal[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + integerAndDecimal[1];
+  
+  if (val > 0) return `${showPlus ? '+' : ''}${withDots}%`;
+  if (val < 0) return `-${withDots}%`;
+  return `0,0%`;
+};
+
+const parseCSV = (csvText) => {
+  const lines = csvText.split(/\r\n|\n/);
+  if (lines.length <= 1) return [];
+  
+  const parseLine = (line) => {
+    const result = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        inQuotes = !inQuotes;
+      } else if (char === ',' && !inQuotes) {
+        result.push(cur.trim());
+        cur = '';
+      } else {
+        cur += char;
+      }
+    }
+    result.push(cur.trim());
+    return result;
+  };
+
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const cols = parseLine(lines[i]);
+    if (cols.length >= 7) {
+      // Index 0: Fecha, Index 1: Tienda, Index 2: Ambiente, Index 3: Tipo de Producto
+      // Index 4: Producto, Index 5: Cantidad, Index 6: Venta Neta + Impuesto
+      const rawDate = cols[0];
+      const store = cols[1];
+      const env = cols[2];
+      const type = cols[3];
+      const product = cols[4];
+      
+      const qtyStr = cols[5].replace(/\./g, '').replace(',', '.');
+      const salesStr = cols[6].replace(/\./g, '').replace(',', '.');
+      
+      const qty = parseFloat(qtyStr) || 0;
+      const sales = parseFloat(salesStr) || 0;
+
+      let month = -1;
+      if (rawDate) {
+        const cleanDate = rawDate.trim();
+        const parts = cleanDate.split(/[-/\.]/);
+        if (parts.length >= 3) {
+          if (parts[0].length === 4) {
+            // Formato YYYY-MM-DD o YYYY/MM/DD
+            month = parseInt(parts[1], 10) - 1;
+          } else {
+            // Formato DD/MM/YYYY o D/M/YYYY
+            month = parseInt(parts[1], 10) - 1;
+          }
+        } else if (parts.length === 2) {
+          // Formato YYYY-MM o MM/YYYY
+          if (parts[0].length === 4) {
+            month = parseInt(parts[1], 10) - 1;
+          } else {
+            month = parseInt(parts[0], 10) - 1;
+          }
+        }
+      }
+
+      if (!isNaN(month) && month >= 0 && month < 12) {
+        rows.push({
+          rawDate,
+          month,
+          store,
+          env,
+          type,
+          product,
+          qty,
+          sales
+        });
+      }
+    }
+  }
+  return rows;
+};
+
+export default function App() {
+  const [theme, setTheme] = useState('light');
+  const [activeTab, setActiveTab] = useState('summary');
+  const [loading, setLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [autoSync, setAutoSync] = useState(true);
+  const [rawDatasets, setRawDatasets] = useState({ 2024: [], 2025: [], 2026: [] });
+  
+  // Global Filter State
+  const [filters, setFilters] = useState({
+    months: [],
+    stores: [],
+    environments: [],
+    types: [],
+    productSearch: ''
+  });
+
+  const fetchData = async (showRefreshSpinner = false) => {
+    if (showRefreshSpinner) setIsRefreshing(true);
+    try {
+      // Add timestamp to bypass browser cache and fetch fresh CSVs from Google Sheets
+      const cacheBuster = Date.now();
+      const [res24, res25, res26] = await Promise.all([
+        fetch(`${DATA_URLS[2024]}&_t=${cacheBuster}`, { cache: 'no-store' }).then(r => r.text()),
+        fetch(`${DATA_URLS[2025]}&_t=${cacheBuster}`, { cache: 'no-store' }).then(r => r.text()),
+        fetch(`${DATA_URLS[2026]}&_t=${cacheBuster}`, { cache: 'no-store' }).then(r => r.text())
+      ]);
+
+      setRawDatasets({
+        2024: parseCSV(res24),
+        2025: parseCSV(res25),
+        2026: parseCSV(res26)
+      });
+      setLastUpdated(new Date());
+    } catch (err) {
+      console.error("Error fetching or parsing CSV data:", err);
+    } finally {
+      setLoading(false);
+      setIsRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+
+    // Polling interval every 30 seconds to reflect Google Sheets origin updates
+    const interval = setInterval(() => {
+      if (autoSync) {
+        fetchData(false);
+      }
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, [autoSync]);
+
+  const { maxMonth2026, storeOptions, envOptions, typeOptions } = useMemo(() => {
+    const d26 = rawDatasets[2026] || [];
+    let maxM = 0;
+    const stores = new Set();
+    const envs = new Set();
+    const types = new Set();
+
+    d26.forEach(d => {
+      if (d.month > maxM) maxM = d.month;
+      if (d.store) stores.add(d.store);
+      if (d.env) envs.add(d.env);
+      if (d.type) types.add(d.type);
+    });
+
+    // Also populate filter options from 2025 and 2024
+    Object.values(rawDatasets).flat().forEach(d => {
+      if (d.store) stores.add(d.store);
+      if (d.env) envs.add(d.env);
+      if (d.type) types.add(d.type);
+    });
+
+    return {
+      maxMonth2026: maxM,
+      storeOptions: Array.from(stores).sort(),
+      envOptions: Array.from(envs).sort(),
+      typeOptions: Array.from(types).sort()
+    };
+  }, [rawDatasets]);
+
+  const filteredData = useMemo(() => {
+    const monthsToInclude = filters.months.length > 0 
+      ? filters.months 
+      : Array.from({ length: maxMonth2026 + 1 }, (_, i) => i);
+
+    const applyGlobalFilters = (data) => {
+      return data.filter(d => {
+        if (!monthsToInclude.includes(d.month)) return false;
+        if (filters.stores.length > 0 && !filters.stores.includes(d.store)) return false;
+        if (filters.environments.length > 0 && !filters.environments.includes(d.env)) return false;
+        if (filters.types.length > 0 && !filters.types.includes(d.type)) return false;
+        if (filters.productSearch && !d.product.toLowerCase().includes(filters.productSearch.toLowerCase())) return false;
+        return true;
+      });
+    };
+
+    return {
+      2024: applyGlobalFilters(rawDatasets[2024] || []),
+      2025: applyGlobalFilters(rawDatasets[2025] || []),
+      2026: applyGlobalFilters(rawDatasets[2026] || []),
+      activeMonths: monthsToInclude
+    };
+  }, [rawDatasets, filters, maxMonth2026]);
+
+  const summaryMetrics = useMemo(() => {
+    const d26 = filteredData[2026];
+    const d25 = filteredData[2025];
+
+    // Totals 2026
+    const totalSales2026 = d26.reduce((sum, item) => sum + item.sales, 0);
+    const totalQty2026 = d26.reduce((sum, item) => sum + item.qty, 0);
+
+    // Totals 2025
+    const totalSales2025 = d25.reduce((sum, item) => sum + item.sales, 0);
+    const totalQty2025 = d25.reduce((sum, item) => sum + item.qty, 0);
+
+    // Variances
+    const diffSales = totalSales2026 - totalSales2025;
+    const pctSales = totalSales2025 > 0 ? (diffSales / totalSales2025) * 100 : 0;
+
+    const diffQty = totalQty2026 - totalQty2025;
+    const pctQty = totalQty2025 > 0 ? (diffQty / totalQty2025) * 100 : 0;
+
+    // Pareto 80% calculation (Product level - Col E)
+    const productSalesMap26 = {};
+    const productQtyMap26 = {};
+    d26.forEach(item => {
+      productSalesMap26[item.product] = (productSalesMap26[item.product] || 0) + item.sales;
+      productQtyMap26[item.product] = (productQtyMap26[item.product] || 0) + item.qty;
+    });
+
+    const sortedProducts26 = Object.entries(productSalesMap26)
+      .map(([name, sales]) => ({ name, sales }))
+      .sort((a, b) => b.sales - a.sales);
+
+    let runningSales = 0;
+    let paretoCount = 0;
+    const target80 = totalSales2026 * 0.8;
+
+    for (const prod of sortedProducts26) {
+      runningSales += prod.sales;
+      paretoCount++;
+      if (runningSales >= target80 && target80 > 0) break;
+    }
+
+    const totalProducts2026 = sortedProducts26.length;
+
+    // Leading Store 2026
+    const storeSales26 = {};
+    const storeQty26 = {};
+    d26.forEach(item => {
+      storeSales26[item.store] = (storeSales26[item.store] || 0) + item.sales;
+      storeQty26[item.store] = (storeQty26[item.store] || 0) + item.qty;
+    });
+
+    let leadingStore = 'N/A';
+    let leadingStoreSales = 0;
+    let leadingStoreQty = 0;
+    Object.entries(storeSales26).forEach(([name, sales]) => {
+      if (sales > leadingStoreSales) {
+        leadingStoreSales = sales;
+        leadingStore = name;
+        leadingStoreQty = storeQty26[name] || 0;
+      }
+    });
+
+    // Star Product 2026
+    let starProduct = 'N/A';
+    let starProductSales = 0;
+    let starProductQty = 0;
+    if (sortedProducts26.length > 0) {
+      starProduct = sortedProducts26[0].name;
+      starProductSales = sortedProducts26[0].sales;
+      starProductQty = productQtyMap26[starProduct] || 0;
+    }
+
+    return {
+      totalSales2026,
+      totalSales2025,
+      diffSales,
+      pctSales,
+      totalQty2026,
+      totalQty2025,
+      diffQty,
+      pctQty,
+      paretoCount,
+      totalProducts2026,
+      leadingStore,
+      leadingStoreSales,
+      leadingStoreQty,
+      starProduct,
+      starProductSales,
+      starProductQty,
+      sortedProducts26
+    };
+  }, [filteredData]);
+
+  const chartData = useMemo(() => {
+    const d26 = filteredData[2026];
+    const d25 = filteredData[2025];
+    const activeMonths = filteredData.activeMonths;
+
+    // 1. Monthly Evolution (2026)
+    const evolution = activeMonths.map(m => {
+      const monthSales26 = d26.filter(item => item.month === m).reduce((sum, item) => sum + item.sales, 0);
+      const monthSales25 = d25.filter(item => item.month === m).reduce((sum, item) => sum + item.sales, 0);
+      return {
+        month: MONTH_NAMES[m],
+        Ventas2026: monthSales26,
+        Ventas2025: monthSales25
+      };
+    });
+
+    // 2. Store Growth & Comparison (2026 vs 2025)
+    const storeMap = {};
+    d26.forEach(item => {
+      if (!storeMap[item.store]) storeMap[item.store] = { store: item.store, s2026: 0, s2025: 0 };
+      storeMap[item.store].s2026 += item.sales;
+    });
+    d25.forEach(item => {
+      if (!storeMap[item.store]) storeMap[item.store] = { store: item.store, s2026: 0, s2025: 0 };
+      storeMap[item.store].s2025 += item.sales;
+    });
+    const storeChart = Object.values(storeMap).sort((a, b) => b.s2026 - a.s2026);
+
+    // 3. Product Types Distribution (2026)
+    const typeMap = {};
+    d26.forEach(item => typeMap[item.type] = (typeMap[item.type] || 0) + item.sales);
+    const totalTypeSales = Object.values(typeMap).reduce((sum, v) => sum + v, 0);
+    const typesChart = Object.entries(typeMap).map(([name, value]) => ({
+      name,
+      value,
+      pct: totalTypeSales > 0 ? (value / totalTypeSales) * 100 : 0
+    })).sort((a, b) => b.value - a.value);
+
+    // 4. Environment Distribution (Top 8 + Otros)
+    const envMap = {};
+    d26.forEach(item => envMap[item.env] = (envMap[item.env] || 0) + item.sales);
+    const sortedEnvs = Object.entries(envMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
+
+    let envChart = [];
+    if (sortedEnvs.length > 8) {
+      envChart = sortedEnvs.slice(0, 8);
+      const othersVal = sortedEnvs.slice(8).reduce((sum, i) => sum + i.value, 0);
+      envChart.push({ name: 'Otros', value: othersVal });
+    } else {
+      envChart = sortedEnvs;
+    }
+
+    const totalEnvSales = envChart.reduce((sum, item) => sum + item.value, 0);
+    envChart = envChart.map(item => ({
+      ...item,
+      pct: totalEnvSales > 0 ? (item.value / totalEnvSales) * 100 : 0
+    }));
+
+    return { evolution, storeChart, typesChart, envChart };
+  }, [filteredData]);
+
+  const top10Table = useMemo(() => {
+    const d26 = filteredData[2026];
+    const d25 = filteredData[2025];
+
+    const prod26 = {};
+    const prod25 = {};
+
+    d26.forEach(item => {
+      if (!prod26[item.product]) prod26[item.product] = { sales: 0, qty: 0 };
+      prod26[item.product].sales += item.sales;
+      prod26[item.product].qty += item.qty;
+    });
+
+    d25.forEach(item => {
+      if (!prod25[item.product]) prod25[item.product] = { sales: 0, qty: 0 };
+      prod25[item.product].sales += item.sales;
+      prod25[item.product].qty += item.qty;
+    });
+
+    return Object.entries(prod26)
+      .map(([name, data26]) => {
+        const sales25 = prod25[name]?.sales || 0;
+        const qty25 = prod25[name]?.qty || 0;
+
+        const diffSales = data26.sales - sales25;
+        const pctSales = sales25 > 0 ? (diffSales / sales25) * 100 : 0;
+
+        const diffQty = data26.qty - qty25;
+        const pctQty = qty25 > 0 ? (diffQty / qty25) * 100 : 0;
+
+        return {
+          name,
+          sales2026: data26.sales,
+          diffSales,
+          pctSales,
+          qty2026: data26.qty,
+          diffQty,
+          pctQty
+        };
+      })
+      .sort((a, b) => b.sales2026 - a.sales2026)
+      .slice(0, 10);
+  }, [filteredData]);
+
+  const historicTable = useMemo(() => {
+    const d26 = filteredData[2026];
+    const d25 = filteredData[2025];
+    const d24 = filteredData[2024];
+
+    const allProducts = new Set();
+    const map26 = {}, map25 = {}, map24 = {};
+
+    d26.forEach(i => {
+      allProducts.add(i.product);
+      if (!map26[i.product]) map26[i.product] = { sales: 0, qty: 0 };
+      map26[i.product].sales += i.sales;
+      map26[i.product].qty += i.qty;
+    });
+
+    d25.forEach(i => {
+      allProducts.add(i.product);
+      if (!map25[i.product]) map25[i.product] = { sales: 0, qty: 0 };
+      map25[i.product].sales += i.sales;
+      map25[i.product].qty += i.qty;
+    });
+
+    d24.forEach(i => {
+      allProducts.add(i.product);
+      if (!map24[i.product]) map24[i.product] = { sales: 0, qty: 0 };
+      map24[i.product].sales += i.sales;
+      map24[i.product].qty += i.qty;
+    });
+
+    return Array.from(allProducts).map(product => {
+      const s26 = map26[product]?.sales || 0;
+      const q26 = map26[product]?.qty || 0;
+      const pu26 = q26 > 0 ? s26 / q26 : 0;
+
+      const s25 = map25[product]?.sales || 0;
+      const q25 = map25[product]?.qty || 0;
+      const pu25 = q25 > 0 ? s25 / q25 : 0;
+      const diffQty26vs25 = q26 - q25;
+
+      const s24 = map24[product]?.sales || 0;
+      const q24 = map24[product]?.qty || 0;
+      const pu24 = q24 > 0 ? s24 / q24 : 0;
+      const diffQty26vs24 = q26 - q24;
+
+      return {
+        product,
+        s2026: s26,
+        q2026: q26,
+        pu2026: pu26,
+        q2025: q25,
+        pu2025: pu25,
+        diffQty26vs25,
+        q2024: q24,
+        pu2024: pu24,
+        diffQty26vs24
+      };
+    }).sort((a, b) => b.s2026 - a.s2026);
+  }, [filteredData]);
+
+  // Multi-select Handler Helper
+  const handleFilterToggle = (key, value) => {
+    setFilters(prev => {
+      const current = prev[key];
+      const next = current.includes(value)
+        ? current.filter(v => v !== value)
+        : [...current, value];
+      return { ...prev, [key]: next };
+    });
+  };
+
+  const resetFilters = () => {
+    setFilters({ months: [], stores: [], environments: [], types: [], productSearch: '' });
+  };
+
+  const CustomTooltip = ({ active, payload, label, formatter = formatCurrency }) => {
+    if (active && payload && payload.length) {
+      return (
+        <div className={`p-3 rounded-lg shadow-lg border text-xs ${
+          theme === 'dark' ? 'bg-gray-800 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-900'
+        }`}>
+          <p className="font-semibold mb-1">{label || payload[0]?.name}</p>
+          {payload.map((entry, index) => {
+            const pct = entry.payload && typeof entry.payload.pct === 'number' ? entry.payload.pct : null;
+            const percentStr = pct !== null ? ` (${formatPercent(pct, false)})` : '';
+            return (
+              <div key={index} className="flex items-center gap-2 my-0.5">
+                <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: entry.color || entry.fill }} />
+                <span className="capitalize">{entry.name}:</span>
+                <span className="font-bold">{formatter(entry.value)}{percentStr}</span>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  if (loading) {
+    return (
+      <div className={`flex flex-col items-center justify-center min-h-screen ${
+        theme === 'dark' ? 'bg-gray-900 text-white' : 'bg-gray-50 text-gray-900'
+      }`}>
+        <div className="animate-spin rounded-full h-12 w-12 border-t-4 border-b-4 border-blue-500 mb-4"></div>
+        <h2 className="text-xl font-semibold">Cargando Dashboard de Ventas por Coffee...</h2>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Procesando datos desde Google Sheets...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`min-h-screen transition-colors duration-200 ${
+      theme === 'dark' ? 'bg-gray-900 text-gray-100' : 'bg-gray-50 text-gray-900'
+    }`}>
+      {/* Header */}
+      <header className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${
+        theme === 'dark' ? 'bg-gray-900/90 border-gray-800' : 'bg-white/90 border-gray-200'
+      }`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-blue-600 text-white rounded-xl shadow-md">
+              <Store className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight">Dashboard de Ventas por Coffee</h1>
+              <div className="flex items-center gap-3 text-xs text-blue-600 dark:text-blue-400 font-medium mt-0.5">
+                <div className="flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Regla YTD Activa: Ene - {MONTH_NAMES[maxMonth2026]}</span>
+                </div>
+                {lastUpdated && (
+                  <span className="text-gray-400 dark:text-gray-500 font-normal border-l border-gray-300 dark:border-gray-700 pl-2">
+                    Actualizado: {lastUpdated.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Navigation, Auto-Sync & Theme Toggle */}
+          <div className="flex items-center gap-3">
+            {/* Auto Sync Toggle & Manual Sync Button */}
+            <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl">
+              <button
+                onClick={() => fetchData(true)}
+                disabled={isRefreshing}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                title="Forzar actualización desde Google Sheets"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-blue-500' : ''}`} />
+                <span className="hidden sm:inline">{isRefreshing ? 'Sincronizando...' : 'Actualizar'}</span>
+              </button>
+              
+              <button
+                onClick={() => setAutoSync(!autoSync)}
+                className={`px-2 py-1 text-[10px] font-bold rounded-lg transition-colors ${
+                  autoSync 
+                    ? 'bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/30' 
+                    : 'bg-gray-200 dark:bg-gray-700 text-gray-500'
+                }`}
+                title="Sincronización automática cada 30 segundos"
+              >
+                {autoSync ? 'Auto-Sync ON (30s)' : 'Auto-Sync OFF'}
+              </button>
+            </div>
+
+            <nav className="flex bg-gray-100 dark:bg-gray-800 p-1 rounded-xl">
+              <button
+                onClick={() => setActiveTab('summary')}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  activeTab === 'summary' 
+                    ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <BarChart2 className="w-4 h-4" />
+                Página Principal (Resumen)
+              </button>
+              <button
+                onClick={() => setActiveTab('comparison')}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  activeTab === 'comparison' 
+                    ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-sm' 
+                    : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <Table className="w-4 h-4" />
+                Comparativa Histórica
+              </button>
+            </nav>
+
+            <button
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className={`p-2 rounded-xl border transition-colors ${
+                theme === 'dark' 
+                  ? 'bg-gray-800 border-gray-700 text-yellow-400 hover:bg-gray-700' 
+                  : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+              }`}
+              title="Cambiar Tema"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Global Multi-Select Filters */}
+        <section className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+          theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+        }`}>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
+              <Filter className="w-4 h-4 text-blue-500" />
+              <span>Filtros Globales Multiselección</span>
+            </div>
+            <button
+              onClick={resetFilters}
+              className="flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Restablecer
+            </button>
+          </div>
+
+          {}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            {/* Buscador de Producto */}
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-gray-600 dark:text-gray-400">
+                Buscar Producto
+              </label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-gray-400" />
+                <input
+                  type="text"
+                  value={filters.productSearch}
+                  onChange={(e) => setFilters(prev => ({ ...prev, productSearch: e.target.value }))}
+                  placeholder="Ej. Capuchino, Muffin..."
+                  className={`w-full pl-8 pr-7 py-1 rounded-lg text-xs border transition-colors focus:outline-none focus:ring-1 focus:ring-blue-500 ${
+                    theme === 'dark' 
+                      ? 'bg-gray-700 border-gray-600 text-white placeholder-gray-400' 
+                      : 'bg-white border-gray-300 text-gray-800 placeholder-gray-400'
+                  }`}
+                />
+                {filters.productSearch && (
+                  <button
+                    onClick={() => setFilters(prev => ({ ...prev, productSearch: '' }))}
+                    className="absolute right-2 top-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filter Meses */}
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-gray-600 dark:text-gray-400">
+                Meses ({filters.months.length === 0 ? 'Todos YTD' : `${filters.months.length} selec.`})
+              </label>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 border rounded-lg dark:border-gray-700">
+                {MONTH_NAMES.slice(0, maxMonth2026 + 1).map((m, idx) => (
+                  <button
+                    key={m}
+                    onClick={() => handleFilterToggle('months', idx)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                      filters.months.includes(idx)
+                        ? 'bg-blue-600 text-white'
+                        : theme === 'dark' ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    {m.slice(0, 3)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Filter Tiendas */}
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-gray-600 dark:text-gray-400">
+                Tiendas ({filters.stores.length === 0 ? 'Todas' : `${filters.stores.length} selec.`})
+              </label>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 border rounded-lg dark:border-gray-700">
+                {storeOptions.map(st => (
+                  <button
+                    key={st}
+                    onClick={() => handleFilterToggle('stores', st)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                      filters.stores.includes(st)
+                        ? 'bg-blue-600 text-white'
+                        : theme === 'dark' ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Filter Ambientes */}
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-gray-600 dark:text-gray-400">
+                Ambientes ({filters.environments.length === 0 ? 'Todos' : `${filters.environments.length} selec.`})
+              </label>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 border rounded-lg dark:border-gray-700">
+                {envOptions.map(env => (
+                  <button
+                    key={env}
+                    onClick={() => handleFilterToggle('environments', env)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                      filters.environments.includes(env)
+                        ? 'bg-blue-600 text-white'
+                        : theme === 'dark' ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    {env}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Filter Tipo Producto */}
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-gray-600 dark:text-gray-400">
+                Tipo Producto ({filters.types.length === 0 ? 'Todos' : `${filters.types.length} selec.`})
+              </label>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1 border rounded-lg dark:border-gray-700">
+                {typeOptions.map(tp => (
+                  <button
+                    key={tp}
+                    onClick={() => handleFilterToggle('types', tp)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                      filters.types.includes(tp)
+                        ? 'bg-blue-600 text-white'
+                        : theme === 'dark' ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    }`}
+                  >
+                    {tp}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {activeTab === 'summary' ? (
+          <>
+            {}
+            <section className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              {/* Card 1: Ventas Totales 2026 */}
+              <div className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+                theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+              }`}>
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 mb-2">
+                  <span className="text-xs font-semibold">Ventas Totales 2026</span>
+                  <div className="p-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-lg">
+                    <DollarSign className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-xl font-extrabold">{formatCurrency(summaryMetrics.totalSales2026)}</div>
+                <div className="mt-2 text-xs flex items-center gap-1.5">
+                  <span className={`inline-flex items-center font-bold ${
+                    summaryMetrics.pctSales >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                  }`}>
+                    {summaryMetrics.pctSales >= 0 ? <TrendingUp className="w-3.5 h-3.5 mr-0.5" /> : <TrendingDown className="w-3.5 h-3.5 mr-0.5" />}
+                    {formatPercent(summaryMetrics.pctSales)}
+                  </span>
+                  <span className="text-gray-500 dark:text-gray-400">vs 2025 ({formatCurrency(summaryMetrics.diffSales)})</span>
+                </div>
+              </div>
+
+              {/* Card 2: Volumen de Ventas */}
+              <div className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+                theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+              }`}>
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 mb-2">
+                  <span className="text-xs font-semibold">Volumen de Ventas</span>
+                  <div className="p-2 bg-green-50 dark:bg-green-950/50 text-green-600 dark:text-green-400 rounded-lg">
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-xl font-extrabold">{formatNumber(summaryMetrics.totalQty2026)} <span className="text-xs font-normal text-gray-500">unds</span></div>
+                <div className="mt-2 text-xs flex items-center gap-1.5">
+                  <span className={`inline-flex items-center font-bold ${
+                    summaryMetrics.pctQty >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                  }`}>
+                    {summaryMetrics.pctQty >= 0 ? <TrendingUp className="w-3.5 h-3.5 mr-0.5" /> : <TrendingDown className="w-3.5 h-3.5 mr-0.5" />}
+                    {formatPercent(summaryMetrics.pctQty)}
+                  </span>
+                  <span className="text-gray-500 dark:text-gray-400">vs 2025 ({formatNumber(summaryMetrics.diffQty)})</span>
+                </div>
+              </div>
+
+              {/* Card 3: Concentración Pareto */}
+              <div className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+                theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+              }`}>
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 mb-2">
+                  <span className="text-xs font-semibold">Concentración Pareto</span>
+                  <div className="p-2 bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400 rounded-lg">
+                    <PieIcon className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-xl font-extrabold">{summaryMetrics.paretoCount}/{summaryMetrics.totalProducts2026} <span className="text-xs font-normal text-gray-500">productos</span></div>
+                <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
+                  Generan el 80% de las ventas totales 2026.
+                </p>
+              </div>
+
+              {/* Card 4: Tienda Líder */}
+              <div className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+                theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+              }`}>
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 mb-2">
+                  <span className="text-xs font-semibold">Tienda Líder</span>
+                  <div className="p-2 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 rounded-lg">
+                    <Store className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-base font-extrabold truncate" title={summaryMetrics.leadingStore}>
+                  {summaryMetrics.leadingStore}
+                </div>
+                <div className="mt-2 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  {formatCurrency(summaryMetrics.leadingStoreSales)} <span className="text-[10px] font-normal text-gray-400">({formatNumber(summaryMetrics.leadingStoreQty)} unds)</span>
+                </div>
+              </div>
+
+              {/* Card 5: Producto Estrella */}
+              <div className={`p-4 rounded-2xl border shadow-sm transition-colors ${
+                theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+              }`}>
+                <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 mb-2">
+                  <span className="text-xs font-semibold">Producto Estrella</span>
+                  <div className="p-2 bg-pink-50 dark:bg-pink-950/50 text-pink-600 dark:text-pink-400 rounded-lg">
+                    <Award className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="text-base font-extrabold truncate" title={summaryMetrics.starProduct}>
+                  {summaryMetrics.starProduct}
+                </div>
+                <div className="mt-2 text-xs font-semibold text-gray-600 dark:text-gray-300">
+                  {formatCurrency(summaryMetrics.starProductSales)} <span className="text-[10px] font-normal text-gray-400">({formatNumber(summaryMetrics.starProductQty)} unds)</span>
+                </div>
+              </div>
+            </section>
+
+            {}
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Evolución de Ventas Line Chart */}
+              <div className={`p-4 rounded-2xl border shadow-sm ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+                <h3 className="text-sm font-bold mb-4">Evolución de Ventas YTD (2026 vs 2025)</h3>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={chartData.evolution}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                      <XAxis dataKey="month" stroke="#888888" fontSize={11} />
+                      <YAxis stroke="#888888" fontSize={11} tickFormatter={(v) => `$${v / 1000}k`} />
+                      <Tooltip content={<CustomTooltip />} />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Line type="monotone" dataKey="Ventas2026" name="2026 ($)" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4 }} />
+                      <Line type="monotone" dataKey="Ventas2025" name="2025 ($)" stroke="#9CA3AF" strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Crecimiento por Tienda Bar Chart */}
+              <div className={`p-4 rounded-2xl border shadow-sm ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+                <h3 className="text-sm font-bold mb-4">Comparativa de Ventas por Tienda (2026 vs 2025)</h3>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData.storeChart}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                      <XAxis dataKey="store" stroke="#888888" fontSize={11} />
+                      <YAxis stroke="#888888" fontSize={11} tickFormatter={(v) => `$${v / 1000}k`} />
+                      <Tooltip content={<CustomTooltip />} />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Bar dataKey="s2026" name="2026 ($)" fill="#3B82F6" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="s2025" name="2025 ($)" fill="#9CA3AF" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Pie Chart: Tipo de Producto */}
+              <div className={`p-4 rounded-2xl border shadow-sm ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+                <h3 className="text-sm font-bold mb-4">Distribución por Tipo de Producto (2026)</h3>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={chartData.typesChart}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={50}
+                        outerRadius={75}
+                        paddingAngle={2}
+                        dataKey="value"
+                        label={({ percent }) => (percent > 0.02 ? `${formatPercent(percent * 100, false)}` : '')}
+                        labelLine={false}
+                      >
+                        {chartData.typesChart.map((entry, idx) => (
+                          <Cell key={`cell-${idx}`} fill={COLORS[idx % COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip content={<CustomTooltip />} />
+                      <Legend layout="vertical" verticalAlign="middle" align="right" wrapperStyle={{ fontSize: '11px' }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Pie Chart: Top 8 Ambientes */}
+              <div className={`p-4 rounded-2xl border shadow-sm ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+                <h3 className="text-sm font-bold mb-4">Distribución por Ambiente - Top 8 + Otros (2026)</h3>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={chartData.envChart}
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={75}
+                        dataKey="value"
+                        label={({ percent }) => (percent > 0.02 ? `${formatPercent(percent * 100, false)}` : '')}
+                        labelLine={false}
+                      >
+                        {chartData.envChart.map((entry, idx) => (
+                          <Cell key={`cell-env-${idx}`} fill={COLORS[idx % COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip content={<CustomTooltip />} />
+                      <Legend layout="vertical" verticalAlign="middle" align="right" wrapperStyle={{ fontSize: '11px' }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </section>
+
+            {}
+            <section className={`p-4 rounded-2xl border shadow-sm overflow-hidden ${
+              theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+            }`}>
+              <h3 className="text-sm font-bold mb-4">Top 10 Productos Más Vendidos (2026)</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className={`border-b ${theme === 'dark' ? 'border-gray-700 text-gray-400 bg-gray-900/50' : 'border-gray-200 text-gray-500 bg-gray-50'}`}>
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">Nombre del Producto</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Ventas 2026 ($)</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Var. Abs. Ventas ($)</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Var. % Ventas</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Cantidad Vendida</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Var. Abs. Cantidad</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Var. % Cantidad</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                    {top10Table.map((prod, idx) => (
+                      <tr key={idx} className="hover:bg-gray-50/50 dark:hover:bg-gray-700/50 transition-colors">
+                        <td className="py-2.5 px-3 font-medium">{prod.name}</td>
+                        <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(prod.sales2026)}</td>
+                        <td className={`py-2.5 px-3 text-right font-semibold ${
+                          prod.diffSales >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        }`}>
+                          {prod.diffSales > 0 ? `+${formatCurrency(prod.diffSales)}` : formatCurrency(prod.diffSales)}
+                        </td>
+                        <td className={`py-2.5 px-3 text-right font-bold ${
+                          prod.pctSales >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        }`}>
+                          {formatPercent(prod.pctSales)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">{formatNumber(prod.qty2026)} unds</td>
+                        <td className={`py-2.5 px-3 text-right font-semibold ${
+                          prod.diffQty >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        }`}>
+                          {prod.diffQty > 0 ? `+${formatNumber(prod.diffQty)}` : formatNumber(prod.diffQty)} unds
+                        </td>
+                        <td className={`py-2.5 px-3 text-right font-bold ${
+                          prod.pctQty >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                        }`}>
+                          {formatPercent(prod.pctQty)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        ) : (
+          <section className={`p-4 rounded-2xl border shadow-sm overflow-hidden ${
+            theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'
+          }`}>
+            <div className="mb-4">
+              <h3 className="text-base font-bold">Comparativa Histórica de Productos (3 Años YTD)</h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Comparación equivalente de cantidades, precios unitarios y variaciones absolutas vs 2026.
+              </p>
+            </div>
+            
+            <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
+              <table className="w-full text-left text-xs relative">
+                <thead className={`sticky top-0 z-10 border-b ${theme === 'dark' ? 'border-gray-700 text-gray-400 bg-gray-800' : 'border-gray-200 text-gray-500 bg-white'}`}>
+                  <tr>
+                    <th className="py-3 px-3 font-semibold">Producto</th>
+                    <th className="py-3 px-3 font-semibold text-right">Cant. 2026</th>
+                    <th className="py-3 px-3 font-semibold text-right">P. Unit. 2026 ($)</th>
+                    <th className="py-3 px-3 font-semibold text-right">Cant. 2025</th>
+                    <th className="py-3 px-3 font-semibold text-right">P. Unit. 2025 ($)</th>
+                    <th className="py-3 px-3 font-semibold text-right">Var. Abs. Cant. 26 vs 25</th>
+                    <th className="py-3 px-3 font-semibold text-right">Cant. 2024</th>
+                    <th className="py-3 px-3 font-semibold text-right">P. Unit. 2024 ($)</th>
+                    <th className="py-3 px-3 font-semibold text-right">Var. Abs. Cant. 26 vs 24</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                  {historicTable.map((item, idx) => (
+                    <tr key={idx} className="hover:bg-gray-50/50 dark:hover:bg-gray-700/50 transition-colors">
+                      <td className="py-2.5 px-3 font-medium">{item.product}</td>
+                      <td className="py-2.5 px-3 text-right font-bold">{formatNumber(item.q2026)} unds</td>
+                      <td className="py-2.5 px-3 text-right font-bold">{formatCurrency(item.pu2026)}</td>
+                      <td className="py-2.5 px-3 text-right text-gray-600 dark:text-gray-400">{formatNumber(item.q2025)} unds</td>
+                      <td className="py-2.5 px-3 text-right text-gray-600 dark:text-gray-400">{formatCurrency(item.pu2025)}</td>
+                      <td className={`py-2.5 px-3 text-right font-semibold ${
+                        item.diffQty26vs25 >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                      }`}>
+                        {item.diffQty26vs25 > 0 ? `+${formatNumber(item.diffQty26vs25)}` : formatNumber(item.diffQty26vs25)} unds
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-gray-600 dark:text-gray-400">{formatNumber(item.q2024)} unds</td>
+                      <td className="py-2.5 px-3 text-right text-gray-600 dark:text-gray-400">{formatCurrency(item.pu2024)}</td>
+                      <td className={`py-2.5 px-3 text-right font-semibold ${
+                        item.diffQty26vs24 >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                      }`}>
+                        {item.diffQty26vs24 > 0 ? `+${formatNumber(item.diffQty26vs24)}` : formatNumber(item.diffQty26vs24)} unds
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
